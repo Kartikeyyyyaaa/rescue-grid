@@ -11,3 +11,9 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
+
+export const getResponders = () => api.get("/api/users/responders");
+export const updateAvailability = (availability: "AVAILABLE" | "BUSY" | "OFFLINE") =>
+  api.patch("/api/users/me/availability", { availability });
+export const assignIncident = (incidentId: string, responderId: string) =>
+  api.patch(`/api/incidents/${incidentId}/assign`, { assignedTo: responderId });

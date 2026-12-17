@@ -1,7 +1,7 @@
 import { Schema, Types, model, models, type Model } from "mongoose";
 
 export type IncidentSeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
-export type IncidentStatus = "OPEN" | "ASSIGNED" | "EN_ROUTE" | "RESOLVED";
+export type IncidentStatus = "OPEN" | "ASSIGNED" | "DISPATCHED" | "EN_ROUTE" | "RESOLVED";
 
 export interface IIncident {
   title: string;
@@ -24,7 +24,7 @@ const incidentSchema = new Schema<IIncident>(
     title: { type: String, required: true, trim: true },
     description: { type: String, required: true },
     severity: { type: String, enum: ["LOW", "MEDIUM", "HIGH", "CRITICAL"], required: true },
-    status: { type: String, enum: ["OPEN", "ASSIGNED", "EN_ROUTE", "RESOLVED"], default: "OPEN" },
+    status: { type: String, enum: ["OPEN", "ASSIGNED", "DISPATCHED", "EN_ROUTE", "RESOLVED"], default: "OPEN" },
     location: {
       lat: { type: Number, required: true },
       lng: { type: Number, required: true },

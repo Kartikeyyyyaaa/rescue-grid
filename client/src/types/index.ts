@@ -1,5 +1,7 @@
 export type Severity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
-export type IncidentStatus = "OPEN" | "ASSIGNED" | "EN_ROUTE" | "RESOLVED";
+export type IncidentStatus = "OPEN" | "ASSIGNED" | "DISPATCHED" | "EN_ROUTE" | "RESOLVED";
+export type ResponderAvailability = "AVAILABLE" | "BUSY" | "OFFLINE";
+export type UnitType = "MEDICAL" | "FIRE" | "RESCUE" | "GENERAL";
 
 export interface User {
   _id?: string;
@@ -7,7 +9,8 @@ export interface User {
   name: string;
   email?: string;
   role: "citizen" | "responder" | "admin";
-  availability?: boolean;
+  availability?: ResponderAvailability;
+  unitType?: UnitType;
 }
 
 export interface Incident {

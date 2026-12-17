@@ -4,6 +4,7 @@ import type { Server } from "socket.io";
 import { z } from "zod";
 import { authenticate, requireRole } from "../middleware/auth";
 import { Incident } from "../models/Incident";
+import { User } from "../models/User";
 
 const incidentSchema = z.object({
   title: z.string().trim().min(1),
@@ -17,11 +18,11 @@ const incidentSchema = z.object({
 });
 
 const statusSchema = z.object({
-  status: z.enum(["OPEN", "ASSIGNED", "EN_ROUTE", "RESOLVED"]),
+  status: z.enum(["OPEN", "ASSIGNED", "DISPATCHED", "EN_ROUTE", "RESOLVED"]),
 });
 
 const assignSchema = z.object({
-  assignedTo: z.string().nullable(),
+  assignedTo: z.string(),
 });
 
 function populatedIncident(query: mongoose.Query<any, any>) {
@@ -87,6 +88,14 @@ export function incidentRouter(io: Server): Router {
         res.status(404).json({ message: "Incident not found" });
         return;
       }
+      if (parsed.data.status === "RESOLVED" && incident.assignedTo) {
+        const responder = await User.findByIdAndUpdate(
+          incident.assignedTo,
+          { $set: { availability: "AVAILABLE" } },
+          { new: true },
+        ).select("_id name email role availability unitType");
+        if (responder) io.emit("responder:updated", responder);
+      }
       const populated = await populatedIncident(Incident.findById(incident._id));
       io.emit("incident:updated", populated);
       res.json(populated);
@@ -106,21 +115,39 @@ export function incidentRouter(io: Server): Router {
       res.status(400).json({ message: "Invalid incident id" });
       return;
     }
-    if (parsed.data.assignedTo && !mongoose.isValidObjectId(parsed.data.assignedTo)) {
+    if (!mongoose.isValidObjectId(parsed.data.assignedTo)) {
       res.status(400).json({ message: "Invalid assignee id" });
       return;
     }
 
     try {
+      const responder = await User.findOne({ _id: parsed.data.assignedTo, role: "responder" });
+      if (!responder) {
+        res.status(404).json({ message: "Responder not found" });
+        return;
+      }
+      const existing = await Incident.findById(req.params.id);
+      if (!existing) {
+        res.status(404).json({ message: "Incident not found" });
+        return;
+      }
       const incident = await Incident.findByIdAndUpdate(
         req.params.id,
-        { $set: { assignedTo: parsed.data.assignedTo } },
+        {
+          $set: {
+            assignedTo: parsed.data.assignedTo,
+            ...(existing.status === "OPEN" ? { status: "DISPATCHED" } : {}),
+          },
+        },
         { new: true, runValidators: true },
       );
       if (!incident) {
         res.status(404).json({ message: "Incident not found" });
         return;
       }
+      await responder.updateOne({ $set: { availability: "BUSY" } });
+      const updatedResponder = await User.findById(responder._id).select("_id name email role availability unitType");
+      if (updatedResponder) io.emit("responder:updated", updatedResponder);
       const populated = await populatedIncident(Incident.findById(incident._id));
       io.emit("incident:updated", populated);
       res.json(populated);
