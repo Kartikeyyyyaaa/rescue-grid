@@ -1,0 +1,39 @@
+import { Schema, Types, model, models, type Model } from "mongoose";
+
+export type IncidentSeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+export type IncidentStatus = "OPEN" | "ASSIGNED" | "EN_ROUTE" | "RESOLVED";
+
+export interface IIncident {
+  title: string;
+  description: string;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  location: {
+    lat: number;
+    lng: number;
+    address?: string;
+  };
+  reportedBy: Types.ObjectId;
+  assignedTo?: Types.ObjectId | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const incidentSchema = new Schema<IIncident>(
+  {
+    title: { type: String, required: true, trim: true },
+    description: { type: String, required: true },
+    severity: { type: String, enum: ["LOW", "MEDIUM", "HIGH", "CRITICAL"], required: true },
+    status: { type: String, enum: ["OPEN", "ASSIGNED", "EN_ROUTE", "RESOLVED"], default: "OPEN" },
+    location: {
+      lat: { type: Number, required: true },
+      lng: { type: Number, required: true },
+      address: { type: String },
+    },
+    reportedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    assignedTo: { type: Schema.Types.ObjectId, ref: "User", default: null },
+  },
+  { timestamps: true },
+);
+
+export const Incident = (models.Incident as Model<IIncident> | undefined) ?? model<IIncident>("Incident", incidentSchema);
