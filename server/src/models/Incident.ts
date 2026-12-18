@@ -15,6 +15,7 @@ export interface IIncident {
   };
   reportedBy: Types.ObjectId;
   assignedTo?: Types.ObjectId | null;
+  allocatedResources: Array<{ resource: Types.ObjectId; quantity: number }>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -32,6 +33,13 @@ const incidentSchema = new Schema<IIncident>(
     },
     reportedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
     assignedTo: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    allocatedResources: {
+      type: [{
+        resource: { type: Schema.Types.ObjectId, ref: "Resource", required: true },
+        quantity: { type: Number, required: true, min: 1 },
+      }],
+      default: [],
+    },
   },
   { timestamps: true },
 );

@@ -2,6 +2,25 @@ export type Severity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 export type IncidentStatus = "OPEN" | "ASSIGNED" | "DISPATCHED" | "EN_ROUTE" | "RESOLVED";
 export type ResponderAvailability = "AVAILABLE" | "BUSY" | "OFFLINE";
 export type UnitType = "MEDICAL" | "FIRE" | "RESCUE" | "GENERAL";
+export type ResourceType = "AMBULANCE" | "FIRE_TRUCK" | "BOAT" | "MEDICAL_KIT" | "RESCUE_GEAR" | "OTHER";
+export type ResourceStatus = "AVAILABLE" | "DEPLOYED" | "LOW_STOCK" | "MAINTENANCE";
+
+export interface Resource {
+  _id: string;
+  name: string;
+  type: ResourceType;
+  quantity: number;
+  availableQuantity: number;
+  status: ResourceStatus;
+  location?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AllocatedResource {
+  resource: Resource | string;
+  quantity: number;
+}
 
 export interface User {
   _id?: string;
@@ -26,6 +45,7 @@ export interface Incident {
   };
   reportedBy: User | string;
   assignedTo?: (User | string) | null;
+  allocatedResources?: AllocatedResource[];
   createdAt?: string;
   updatedAt?: string;
 }

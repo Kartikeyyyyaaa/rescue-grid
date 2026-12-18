@@ -5,6 +5,7 @@ import { z } from "zod";
 import { authenticate, requireRole } from "../middleware/auth";
 import { Incident } from "../models/Incident";
 import { User } from "../models/User";
+import { Resource } from "../models/Resource";
 
 const incidentSchema = z.object({
   title: z.string().trim().min(1),
@@ -25,8 +26,16 @@ const assignSchema = z.object({
   assignedTo: z.string(),
 });
 
+const allocationSchema = z.object({
+  resourceId: z.string(),
+  quantity: z.number().int().positive(),
+});
+
 function populatedIncident(query: mongoose.Query<any, any>) {
-  return query.populate("reportedBy", "name").populate("assignedTo", "name");
+  return query
+    .populate("reportedBy", "name")
+    .populate("assignedTo", "name")
+    .populate("allocatedResources.resource", "name type status availableQuantity");
 }
 
 export function incidentRouter(io: Server): Router {
@@ -79,15 +88,34 @@ export function incidentRouter(io: Server): Router {
     }
 
     try {
-      const incident = await Incident.findByIdAndUpdate(
-        req.params.id,
-        { $set: { status: parsed.data.status } },
-        { new: true, runValidators: true },
-      );
+      const incident = await Incident.findById(req.params.id);
       if (!incident) {
         res.status(404).json({ message: "Incident not found" });
         return;
       }
+      if (parsed.data.status === "RESOLVED" && incident.allocatedResources.length) {
+        const releases = new Map<string, number>();
+        for (const allocation of incident.allocatedResources) {
+          const id = allocation.resource.toString();
+          releases.set(id, (releases.get(id) ?? 0) + allocation.quantity);
+        }
+        for (const [resourceId, quantity] of releases) {
+          const resource = await Resource.findById(resourceId);
+          if (resource) {
+            resource.availableQuantity = Math.min(resource.quantity, resource.availableQuantity + quantity);
+            resource.status = resource.availableQuantity === 0
+              ? "DEPLOYED"
+              : resource.availableQuantity <= 2
+                ? "LOW_STOCK"
+                : "AVAILABLE";
+            await resource.save();
+            io.emit("resource:updated", resource);
+          }
+        }
+        incident.allocatedResources = [];
+      }
+      incident.status = parsed.data.status;
+      await incident.save();
       if (parsed.data.status === "RESOLVED" && incident.assignedTo) {
         const responder = await User.findByIdAndUpdate(
           incident.assignedTo,
@@ -102,6 +130,57 @@ export function incidentRouter(io: Server): Router {
     } catch (error) {
       console.error("[Incidents] Failed to update status:", error);
       res.status(500).json({ message: "Failed to update incident" });
+    }
+  });
+
+  router.post("/:id/resources", authenticate, requireRole("admin", "responder"), async (req, res) => {
+    const parsed = allocationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: "Invalid resource allocation", errors: parsed.error.issues });
+      return;
+    }
+    if (!mongoose.isValidObjectId(req.params.id) || !mongoose.isValidObjectId(parsed.data.resourceId)) {
+      res.status(400).json({ message: "Invalid id" });
+      return;
+    }
+    try {
+      const incident = await Incident.findById(req.params.id);
+      if (!incident) {
+        res.status(404).json({ message: "Incident not found" });
+        return;
+      }
+      if (!["OPEN", "DISPATCHED"].includes(incident.status)) {
+        res.status(400).json({ message: "Resources can only be allocated to open or dispatched incidents" });
+        return;
+      }
+      const resource = await Resource.findById(parsed.data.resourceId);
+      if (!resource) {
+        res.status(404).json({ message: "Resource not found" });
+        return;
+      }
+      if (resource.availableQuantity < parsed.data.quantity) {
+        res.status(400).json({ message: "Insufficient resource stock" });
+        return;
+      }
+      resource.availableQuantity -= parsed.data.quantity;
+      resource.status = resource.availableQuantity === 0
+        ? "DEPLOYED"
+        : resource.availableQuantity <= 2
+          ? "LOW_STOCK"
+          : "AVAILABLE";
+      await resource.save();
+      incident.allocatedResources.push({
+        resource: resource._id,
+        quantity: parsed.data.quantity,
+      });
+      await incident.save();
+      io.emit("resource:updated", resource);
+      const populated = await populatedIncident(Incident.findById(incident._id));
+      io.emit("incident:updated", populated);
+      res.json(populated);
+    } catch (error) {
+      console.error("[Incidents] Failed to allocate resource:", error);
+      res.status(500).json({ message: "Failed to allocate resource" });
     }
   });
 

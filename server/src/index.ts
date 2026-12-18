@@ -6,6 +6,7 @@ import { Server } from "socket.io";
 import { connectDatabase } from "./config/db";
 import { authRouter } from "./routes/authRoutes";
 import { incidentRouter } from "./routes/incidentRoutes";
+import { resourceRouter } from "./routes/resourceRoutes";
 import { userRouter } from "./routes/userRoutes";
 
 const app = express();
@@ -29,6 +30,7 @@ app.get("/api/health", (_req, res) => {
 app.use("/api/auth", authRouter);
 app.use("/api/incidents", incidentRouter(io));
 app.use("/api/users", userRouter(io));
+app.use("/api/resources", resourceRouter(io));
 
 const port = Number(process.env.PORT) || 3001;
 
