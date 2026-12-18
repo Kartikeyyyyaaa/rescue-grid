@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { isAxiosError } from "axios";
 import { LogOut, LocateFixed, Plus, X } from "lucide-react";
 import IncidentMap from "../components/IncidentMap";
 import { useAuth } from "../context/AuthContext";
@@ -15,6 +16,7 @@ import {
 } from "../services/api";
 import { socket } from "../services/socket";
 import type { Incident, IncidentStatus, ResponderAvailability, Resource as RescueResource, ResourceType, Severity, User } from "../types";
+import { getQueuedReports, queueReport, removeQueuedReport } from "../utils/offlineQueue";
 
 const statuses: IncidentStatus[] = ["OPEN", "ASSIGNED", "DISPATCHED", "EN_ROUTE", "RESOLVED"];
 const availabilityOptions: ResponderAvailability[] = ["AVAILABLE", "BUSY", "OFFLINE"];
@@ -47,6 +49,61 @@ export default function Dashboard() {
   const [lng, setLng] = useState("");
   const [address, setAddress] = useState("");
   const [error, setError] = useState("");
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine);
+  const [queuedCount, setQueuedCount] = useState(() => getQueuedReports().length);
+  const [toast, setToast] = useState("");
+  const [syncing, setSyncing] = useState(false);
+  const syncingRef = useRef(false);
+
+  const showToast = (message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(""), 4000);
+  };
+
+  const syncQueuedReports = useCallback(async () => {
+    if (!navigator.onLine || syncingRef.current) return;
+    const reports = getQueuedReports();
+    if (!reports.length) return;
+
+    syncingRef.current = true;
+    setSyncing(true);
+    for (const report of reports) {
+      try {
+        await api.post("/api/incidents", {
+          title: report.title,
+          description: report.description,
+          severity: report.severity,
+          location: report.location,
+        });
+        removeQueuedReport(report.localId);
+        setQueuedCount(getQueuedReports().length);
+      } catch (syncError) {
+        if (isAxiosError(syncError) && (!syncError.response || syncError.code === "ERR_NETWORK")) {
+          break;
+        }
+        // Keep server-validation failures queued for visibility/manual retry.
+        break;
+      }
+    }
+    syncingRef.current = false;
+    setSyncing(false);
+  }, []);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      void syncQueuedReports();
+    };
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    setIsOnline(navigator.onLine);
+    if (navigator.onLine) void syncQueuedReports();
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [syncQueuedReports]);
 
   useEffect(() => {
     api.get<Incident[]>("/api/incidents").then(({ data }) => setIncidents(data)).catch(console.error);
@@ -119,21 +176,46 @@ export default function Dashboard() {
       setError("Provide latitude and longitude or use GPS.");
       return;
     }
+    const payload = {
+      title,
+      description,
+      severity,
+      location: { lat: Number(lat), lng: Number(lng), ...(address ? { address } : {}) },
+    };
+    if (!navigator.onLine) {
+      queueReport(payload);
+      setQueuedCount(getQueuedReports().length);
+      setModalOpen(false);
+      showToast("Saved offline — will auto-sync when connection returns");
+      setTitle("");
+      setDescription("");
+      setLat("");
+      setLng("");
+      setAddress("");
+      return;
+    }
     try {
-      await api.post("/api/incidents", {
-        title,
-        description,
-        severity,
-        location: { lat: Number(lat), lng: Number(lng), ...(address ? { address } : {}) },
-      });
+      await api.post("/api/incidents", payload);
       setModalOpen(false);
       setTitle("");
       setDescription("");
       setLat("");
       setLng("");
       setAddress("");
-    } catch {
-      setError("Unable to report this emergency.");
+    } catch (requestError) {
+      if (isAxiosError(requestError) && (!requestError.response || requestError.code === "ERR_NETWORK")) {
+        queueReport(payload);
+        setQueuedCount(getQueuedReports().length);
+        setModalOpen(false);
+        showToast("Saved offline — will auto-sync when connection returns");
+        setTitle("");
+        setDescription("");
+        setLat("");
+        setLng("");
+        setAddress("");
+      } else {
+        setError("Unable to report this emergency.");
+      }
     }
   };
 
@@ -194,6 +276,24 @@ export default function Dashboard() {
           <p className="text-sm text-slate-400">Operations center · {user?.name} ({user?.role})</p>
         </div>
         <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${isOnline ? "bg-green-900 text-green-300" : "bg-amber-900 text-amber-300"}`}>
+              {isOnline ? "ONLINE" : "OFFLINE"}
+            </span>
+            {queuedCount > 0 && (
+              <span className="text-xs text-amber-300">{queuedCount} queued</span>
+            )}
+            {queuedCount > 0 && isOnline && (
+              <button
+                type="button"
+                onClick={() => void syncQueuedReports()}
+                disabled={syncing}
+                className="rounded border border-slate-600 px-2 py-1 text-xs text-slate-300 disabled:opacity-50"
+              >
+                {syncing ? "Syncing…" : "Sync now"}
+              </button>
+            )}
+          </div>
           {user?.role === "responder" && (
             <label className="flex items-center gap-2 text-xs text-slate-400">Availability
               <select
@@ -210,6 +310,11 @@ export default function Dashboard() {
           </button>
         </div>
       </header>
+      {toast && (
+        <div className="fixed left-1/2 top-20 z-[1200] -translate-x-1/2 rounded-md border border-amber-700 bg-slate-900 px-4 py-2 text-sm text-amber-300 shadow-xl">
+          {toast}
+        </div>
+      )}
 
       <div className="grid h-[calc(100vh-4rem)] grid-cols-1 md:grid-cols-[minmax(0,2fr)_420px]">
         <section className="min-h-[50vh] border-r border-slate-800">
