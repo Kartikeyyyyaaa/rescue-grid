@@ -11,11 +11,12 @@ import {
   deleteResource,
   getResources,
   getResponders,
+  getAnalytics,
   updateAvailability,
   updateResource,
 } from "../services/api";
 import { socket } from "../services/socket";
-import type { Incident, IncidentStatus, ResponderAvailability, Resource as RescueResource, ResourceType, Severity, User } from "../types";
+import type { AnalyticsSummary, Incident, IncidentStatus, ResponderAvailability, Resource as RescueResource, ResourceType, Severity, User } from "../types";
 import { getQueuedReports, queueReport, removeQueuedReport } from "../utils/offlineQueue";
 
 const statuses: IncidentStatus[] = ["OPEN", "ASSIGNED", "DISPATCHED", "EN_ROUTE", "RESOLVED"];
@@ -26,12 +27,86 @@ function personName(person: Incident["reportedBy"] | Incident["assignedTo"]): st
   return typeof person === "string" ? person : person.name;
 }
 
+function AnalyticsPanel({ analytics }: { analytics: AnalyticsSummary | null }) {
+  if (!analytics) {
+    return <div className="p-4 text-sm text-slate-400">Loading analytics...</div>;
+  }
+
+  const severityOrder = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+  const statusOrder = ["OPEN", "DISPATCHED", "ASSIGNED", "EN_ROUTE", "RESOLVED"];
+  const maxValue = (values: number[]) => Math.max(1, ...values);
+
+  const Breakdown = ({ title, values, keys, colors }: {
+    title: string;
+    values: Record<string, number>;
+    keys: string[];
+    colors: string[];
+  }) => (
+    <div>
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">{title}</h3>
+      <div className="space-y-2">
+        {keys.map((key, index) => {
+          const count = values[key] ?? 0;
+          return (
+            <div key={key}>
+              <div className="mb-1 flex justify-between text-xs"><span>{key}</span><span>{count}</span></div>
+              <div className="h-2 rounded bg-slate-800">
+                <div className={`h-2 rounded ${colors[index % colors.length]}`} style={{ width: `${(count / maxValue(keys.map((item) => values[item] ?? 0))) * 100}%` }} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const kpis = [
+    ["Total", analytics.totalIncidents],
+    ["Open", analytics.byStatus.OPEN ?? 0],
+    ["Dispatched", analytics.byStatus.DISPATCHED ?? 0],
+    ["Resolved", analytics.byStatus.RESOLVED ?? 0],
+    ["Avg resolution", `${analytics.averageResolutionMinutes} min`],
+    ["Available responders", analytics.availableResponders],
+  ];
+
+  return (
+    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+      <div className="grid grid-cols-2 gap-2">
+        {kpis.map(([label, value]) => (
+          <div key={String(label)} className="rounded-lg border border-slate-700 bg-slate-950 p-3">
+            <p className="text-[10px] uppercase tracking-wider text-slate-500">{label}</p>
+            <p className="mt-1 text-xl font-bold text-cyan-300">{value}</p>
+          </div>
+        ))}
+      </div>
+      <Breakdown title="Severity" values={analytics.bySeverity} keys={severityOrder} colors={["bg-red-500", "bg-orange-500", "bg-yellow-500", "bg-green-500"]} />
+      <Breakdown title="Status" values={analytics.byStatus} keys={statusOrder} colors={["bg-cyan-500", "bg-blue-500", "bg-indigo-500", "bg-violet-500", "bg-green-500"]} />
+      <div>
+        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Recent Resolved History</h3>
+        <div className="space-y-2">
+          {analytics.recentResolved.map((incident) => (
+            <div key={incident._id} className="rounded border border-slate-700 bg-slate-950 p-2">
+              <p className="text-sm font-semibold">{incident.title}</p>
+              <p className="text-xs text-slate-500">
+                {incident.severity} · {incident.resolvedAt ? new Date(incident.resolvedAt).toLocaleString() : "No timestamp"}
+                {incident.assignedTo && ` · ${typeof incident.assignedTo === "string" ? incident.assignedTo : incident.assignedTo.name}`}
+              </p>
+            </div>
+          ))}
+          {!analytics.recentResolved.length && <p className="text-sm text-slate-500">No resolved incidents.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const { user, logout } = useAuth();
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [responders, setResponders] = useState<User[]>([]);
   const [resources, setResources] = useState<RescueResource[]>([]);
-  const [sidebarTab, setSidebarTab] = useState<"incidents" | "resources">("incidents");
+  const [sidebarTab, setSidebarTab] = useState<"incidents" | "resources" | "analytics">("incidents");
+  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [assignmentSelections, setAssignmentSelections] = useState<Record<string, string>>({});
   const [resourceSelections, setResourceSelections] = useState<Record<string, string>>({});
   const [resourceQuantities, setResourceQuantities] = useState<Record<string, number>>({});
@@ -54,6 +129,15 @@ export default function Dashboard() {
   const [toast, setToast] = useState("");
   const [syncing, setSyncing] = useState(false);
   const syncingRef = useRef(false);
+
+  const refreshAnalytics = useCallback(() => {
+    if (user?.role !== "admin") return;
+    getAnalytics().then(({ data }) => setAnalytics(data)).catch(console.error);
+  }, [user?.role]);
+
+  useEffect(() => {
+    if (sidebarTab === "analytics") refreshAnalytics();
+  }, [sidebarTab, refreshAnalytics]);
 
   const showToast = (message: string) => {
     setToast(message);
@@ -142,15 +226,22 @@ export default function Dashboard() {
     socket.on("responder:updated", responderUpdated);
     socket.on("resource:updated", resourceUpdated);
     socket.on("resource:deleted", resourceDeleted);
+    const refreshFromIncidentEvent = () => refreshAnalytics();
+    socket.on("incident:created", refreshFromIncidentEvent);
+    socket.on("incident:updated", refreshFromIncidentEvent);
+    socket.on("responder:updated", refreshFromIncidentEvent);
     return () => {
       socket.off("incident:created", created);
       socket.off("incident:updated", updated);
       socket.off("responder:updated", responderUpdated);
       socket.off("resource:updated", resourceUpdated);
       socket.off("resource:deleted", resourceDeleted);
+      socket.off("incident:created", refreshFromIncidentEvent);
+      socket.off("incident:updated", refreshFromIncidentEvent);
+      socket.off("responder:updated", refreshFromIncidentEvent);
       socket.disconnect();
     };
-  }, [user?._id, user?.id, user?.role]);
+  }, [user?._id, user?.id, user?.role, refreshAnalytics]);
 
   const mapClick = (clickedLat: number, clickedLng: number) => {
     setLat(clickedLat.toFixed(6));
@@ -321,11 +412,16 @@ export default function Dashboard() {
           <IncidentMap incidents={incidents} onMapClick={mapClick} />
         </section>
         <aside className="flex min-h-0 flex-col bg-slate-900">
-          <div className="grid grid-cols-2 border-b border-slate-800">
+          <div className={`grid border-b border-slate-800 ${user?.role === "admin" ? "grid-cols-3" : "grid-cols-2"}`}>
             <button onClick={() => setSidebarTab("incidents")} className={`py-3 text-sm ${sidebarTab === "incidents" ? "border-b-2 border-cyan-400 text-cyan-300" : "text-slate-400"}`}>Incidents</button>
             <button onClick={() => setSidebarTab("resources")} className={`py-3 text-sm ${sidebarTab === "resources" ? "border-b-2 border-cyan-400 text-cyan-300" : "text-slate-400"}`}>Resources</button>
+            {user?.role === "admin" && (
+              <button onClick={() => setSidebarTab("analytics")} className={`py-3 text-sm ${sidebarTab === "analytics" ? "border-b-2 border-cyan-400 text-cyan-300" : "text-slate-400"}`}>Analytics</button>
+            )}
           </div>
-          {sidebarTab === "incidents" ? (
+          {sidebarTab === "analytics" ? (
+            <AnalyticsPanel analytics={analytics} />
+          ) : sidebarTab === "incidents" ? (
             <>
               <div className="flex items-center justify-between border-b border-slate-800 p-4">
                 <h2 className="font-semibold">Live incidents <span className="text-cyan-400">({incidents.length})</span></h2>

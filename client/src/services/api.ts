@@ -32,3 +32,5 @@ export const updateResource = (id: string, updates: Record<string, unknown>) =>
 export const deleteResource = (id: string) => api.delete(`/api/resources/${id}`);
 export const allocateResource = (incidentId: string, resourceId: string, quantity: number) =>
   api.post(`/api/incidents/${incidentId}/resources`, { resourceId, quantity });
+
+export const getAnalytics = () => api.get("/api/incidents/analytics");

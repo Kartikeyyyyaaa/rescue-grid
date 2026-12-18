@@ -15,6 +15,23 @@ export interface Resource {
   location?: string;
   createdAt?: string;
   updatedAt?: string;
+  resolvedAt?: string;
+}
+
+export interface AnalyticsSummary {
+  totalIncidents: number;
+  byStatus: Record<string, number>;
+  bySeverity: Record<string, number>;
+  averageResolutionMinutes: number;
+  recentResolved: Array<{
+    _id: string;
+    title: string;
+    severity: Severity;
+    resolvedAt?: string;
+    assignedTo?: User | string | null;
+  }>;
+  activeResponders: number;
+  availableResponders: number;
 }
 
 export interface AllocatedResource {

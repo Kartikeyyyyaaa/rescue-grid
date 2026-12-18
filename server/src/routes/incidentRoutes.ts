@@ -51,6 +51,57 @@ export function incidentRouter(io: Server): Router {
     }
   });
 
+  router.get("/analytics", authenticate, requireRole("admin"), async (_req, res) => {
+    try {
+      const [statusCounts, severityCounts, resolutionStats, recentResolved, responderCounts] = await Promise.all([
+        Incident.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+        Incident.aggregate([{ $group: { _id: "$severity", count: { $sum: 1 } } }]),
+        Incident.aggregate([
+          { $match: { status: "RESOLVED", resolvedAt: { $exists: true } } },
+          {
+            $project: {
+              durationMinutes: {
+                $divide: [{ $subtract: ["$resolvedAt", "$createdAt"] }, 60000],
+              },
+            },
+          },
+          { $group: { _id: null, average: { $avg: "$durationMinutes" } } },
+        ]),
+        Incident.find({ status: "RESOLVED" })
+          .sort({ resolvedAt: -1 })
+          .limit(10)
+          .populate("assignedTo", "name")
+          .select("title severity resolvedAt assignedTo"),
+        Promise.all([
+          User.countDocuments({ role: "responder" }),
+          User.countDocuments({ role: "responder", availability: "AVAILABLE" }),
+        ]),
+      ]);
+
+      const statusMap = Object.fromEntries(statusCounts.map((item) => [item._id, item.count]));
+      const severityMap = Object.fromEntries(severityCounts.map((item) => [item._id, item.count]));
+      const totalIncidents = statusCounts.reduce((sum, item) => sum + item.count, 0);
+      res.json({
+        totalIncidents,
+        byStatus: statusMap,
+        bySeverity: severityMap,
+        averageResolutionMinutes: resolutionStats[0]?.average ? Math.round(resolutionStats[0].average) : 0,
+        recentResolved: recentResolved.map((incident) => ({
+          _id: incident._id,
+          title: incident.title,
+          severity: incident.severity,
+          resolvedAt: incident.resolvedAt,
+          assignedTo: incident.assignedTo,
+        })),
+        activeResponders: responderCounts[0],
+        availableResponders: responderCounts[1],
+      });
+    } catch (error) {
+      console.error("[Incidents] Failed to build analytics:", error);
+      res.status(500).json({ message: "Failed to build analytics" });
+    }
+  });
+
   router.post("/", authenticate, async (req, res) => {
     const parsed = incidentSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -115,6 +166,9 @@ export function incidentRouter(io: Server): Router {
         incident.allocatedResources = [];
       }
       incident.status = parsed.data.status;
+      if (parsed.data.status === "RESOLVED") {
+        incident.resolvedAt = new Date();
+      }
       await incident.save();
       if (parsed.data.status === "RESOLVED" && incident.assignedTo) {
         const responder = await User.findByIdAndUpdate(
